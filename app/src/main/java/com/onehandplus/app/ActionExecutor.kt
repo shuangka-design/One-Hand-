@@ -16,6 +16,7 @@ import android.os.Looper
 import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Log
+import android.view.accessibility.AccessibilityNodeInfo
 import android.view.KeyEvent
 import android.widget.Toast
 
@@ -72,6 +73,8 @@ class ActionExecutor(private val service: OneHandService) {
             ActionType.BACK -> global(AccessibilityService.GLOBAL_ACTION_BACK)
             ActionType.HOME -> global(AccessibilityService.GLOBAL_ACTION_HOME)
             ActionType.RECENTS -> global(AccessibilityService.GLOBAL_ACTION_RECENTS)
+            ActionType.CLOSE_APP -> closeCurrentApp()
+            ActionType.CLOSE_ALL_APPS -> closeAllApps()
             ActionType.PREVIOUS_APP -> previousApp()
             ActionType.NOTIFICATIONS -> global(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS)
             ActionType.QUICK_SETTINGS -> global(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS)
@@ -131,6 +134,78 @@ class ActionExecutor(private val service: OneHandService) {
             Toast.LENGTH_LONG
         ).show()
         handler.postDelayed({ service.turnOff() }, 400)
+    }
+
+    /**
+     * ปิดแอปที่เปิดอยู่ (แบบเดียวกับ Samsung "Close app")
+     * แอปทั่วไปสั่งปิดแอปอื่นตรงๆ ไม่ได้ จึงทำแทนผู้ใช้: เปิดแอปล่าสุด → ปัดการ์ดตรงกลางขึ้น → กลับหน้าหลัก
+     */
+    private fun closeCurrentApp() {
+        if (service.isOnHomeOrSelf()) {
+            toast("ไม่มีแอปที่ต้องปิด")
+            return
+        }
+        service.forgetCurrentApp()
+        global(AccessibilityService.GLOBAL_ACTION_RECENTS)
+        handler.postDelayed({
+            val b = service.screenBounds()
+            val x = b.width() / 2f
+            val path = Path()
+            path.moveTo(x, b.height() * 0.55f)
+            path.lineTo(x, b.height() * 0.05f)
+            val gesture = GestureDescription.Builder()
+                .addStroke(GestureDescription.StrokeDescription(path, 0L, 160L))
+                .build()
+            val ok = service.dispatchGesture(gesture, object : AccessibilityService.GestureResultCallback() {
+                override fun onCompleted(gestureDescription: GestureDescription?) {
+                    handler.postDelayed({ global(AccessibilityService.GLOBAL_ACTION_HOME) }, 450)
+                }
+
+                override fun onCancelled(gestureDescription: GestureDescription?) {
+                    global(AccessibilityService.GLOBAL_ACTION_HOME)
+                }
+            }, null)
+            if (!ok) global(AccessibilityService.GLOBAL_ACTION_HOME)
+        }, 600)
+    }
+
+    /** ปิดแอปทั้งหมด: เปิดแอปล่าสุด → หาปุ่ม "ล้างทั้งหมด" (ถังขยะ) แล้วกด */
+    private fun closeAllApps() {
+        service.clearAppHistory()
+        global(AccessibilityService.GLOBAL_ACTION_RECENTS)
+        handler.postDelayed({ tryClearAll(0) }, 600)
+    }
+
+    private fun tryClearAll(attempt: Int) {
+        val node = service.findClearAllButton()
+        if (node != null && clickNode(node)) return
+        if (attempt < 2) {
+            handler.postDelayed({ tryClearAll(attempt + 1) }, 350)
+            return
+        }
+        // หาปุ่มไม่เจอ: MagicOS วางปุ่มถังขยะไว้ตรงกลางด้านล่างของหน้าแอปล่าสุด
+        val b = service.screenBounds()
+        tap(b.width() / 2f, b.height() * 0.91f)
+    }
+
+    private fun clickNode(start: AccessibilityNodeInfo): Boolean {
+        var n: AccessibilityNodeInfo? = start
+        var depth = 0
+        while (n != null && depth < 5) {
+            if (n.isClickable) return n.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            n = n.parent
+            depth++
+        }
+        return false
+    }
+
+    private fun tap(x: Float, y: Float) {
+        val path = Path()
+        path.moveTo(x, y)
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0L, 50L))
+            .build()
+        service.dispatchGesture(gesture, null, null)
     }
 
     private fun global(action: Int) {

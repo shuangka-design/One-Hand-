@@ -27,6 +27,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 
@@ -174,6 +175,56 @@ class OneHandService : AccessibilityService(), SharedPreferences.OnSharedPrefere
     fun turnOff() {
         cleanup()
         disableSelf()
+    }
+
+    fun isOnHomeOrSelf(): Boolean {
+        val cur = currentPackage ?: return true
+        return cur == homePackage || cur == packageName
+    }
+
+    fun forgetCurrentApp() {
+        currentPackage?.let { appHistory.remove(it) }
+    }
+
+    fun clearAppHistory() {
+        appHistory.clear()
+    }
+
+    /** หาปุ่ม "ล้างทั้งหมด" ในหน้าแอปล่าสุด (ดูจาก id / คำอธิบาย / ข้อความของปุ่ม) */
+    fun findClearAllButton(): AccessibilityNodeInfo? {
+        val roots = ArrayList<AccessibilityNodeInfo>()
+        try {
+            for (w in windows) {
+                val r = w.root
+                if (r != null) roots.add(r)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "windows failed", e)
+        }
+        rootInActiveWindow?.let { roots.add(it) }
+        for (r in roots) {
+            val found = searchClear(r, 0)
+            if (found != null) return found
+        }
+        return null
+    }
+
+    private fun searchClear(n: AccessibilityNodeInfo, depth: Int): AccessibilityNodeInfo? {
+        if (depth > 30) return null
+        if (n.packageName?.toString() != packageName && n.isVisibleToUser && matchesClear(n)) return n
+        for (i in 0 until n.childCount) {
+            val c = n.getChild(i) ?: continue
+            val f = searchClear(c, depth + 1)
+            if (f != null) return f
+        }
+        return null
+    }
+
+    private fun matchesClear(n: AccessibilityNodeInfo): Boolean {
+        val id = n.viewIdResourceName?.lowercase() ?: ""
+        if (id.isNotEmpty() && !id.contains("search") && CLEAR_IDS.any { id.contains(it) }) return true
+        val txt = ((n.contentDescription ?: "").toString() + " " + (n.text ?: "").toString()).lowercase()
+        return CLEAR_WORDS.any { txt.contains(it) }
     }
 
     fun previousAppPackage(): String? = appHistory.firstOrNull { it != currentPackage }
@@ -451,6 +502,16 @@ class OneHandService : AccessibilityService(), SharedPreferences.OnSharedPrefere
 
     companion object {
         private const val TAG = "OneHandService"
+
+        private val CLEAR_IDS = listOf(
+            "clear_all", "clearall", "clear_recent", "recents_clear", "clean", "delete_all",
+            "remove_all", "btn_clear", "clear"
+        )
+        private val CLEAR_WORDS = listOf(
+            "clear all", "close all", "remove all", "dismiss all",
+            "ล้างทั้งหมด", "ปิดทั้งหมด", "ลบทั้งหมด", "ล้าง",
+            "清除", "全部清除", "一键清理"
+        )
 
         @Volatile
         var instance: OneHandService? = null
